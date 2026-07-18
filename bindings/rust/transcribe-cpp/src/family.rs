@@ -31,6 +31,8 @@ pub struct WhisperRunOptions {
     pub max_prev_context_tokens: Option<i32>,
     pub seed: Option<u32>,
     pub max_initial_timestamp: Option<f32>,
+    /// Encoder audio context in post-convolution positions; 0 uses the model default.
+    pub audio_ctx: Option<i32>,
 }
 
 /// Moonshine-streaming stream-extension knobs (stream slot).
@@ -123,6 +125,7 @@ impl RunExtension {
                 set(&mut ext.max_prev_context_tokens, o.max_prev_context_tokens);
                 set(&mut ext.seed, o.seed);
                 set(&mut ext.max_initial_timestamp, o.max_initial_timestamp);
+                set(&mut ext.audio_ctx, o.audio_ctx);
                 Ok(RunExtRaw::Whisper {
                     ext: Box::new(ext),
                     _prompt: prompt,
