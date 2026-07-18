@@ -1131,11 +1131,12 @@ pub struct transcribe_whisper_run_ext {
     pub no_speech_thold: f32,
     pub seed: u32,
     pub max_initial_timestamp: f32,
+    pub audio_ctx: i32,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of transcribe_whisper_run_ext"]
-        [::std::mem::size_of::<transcribe_whisper_run_ext>() - 80usize];
+        [::std::mem::size_of::<transcribe_whisper_run_ext>() - 88usize];
     ["Alignment of transcribe_whisper_run_ext"]
         [::std::mem::align_of::<transcribe_whisper_run_ext>() - 8usize];
     ["Offset of field: transcribe_whisper_run_ext::ext"]
@@ -1166,6 +1167,8 @@ const _: () = {
         [::std::mem::offset_of!(transcribe_whisper_run_ext, seed) - 72usize];
     ["Offset of field: transcribe_whisper_run_ext::max_initial_timestamp"]
         [::std::mem::offset_of!(transcribe_whisper_run_ext, max_initial_timestamp) - 76usize];
+    ["Offset of field: transcribe_whisper_run_ext::audio_ctx"]
+        [::std::mem::offset_of!(transcribe_whisper_run_ext, audio_ctx) - 80usize];
 };
 unsafe extern "C" {
     pub fn transcribe_whisper_run_ext_init(ext: *mut transcribe_whisper_run_ext);
