@@ -146,6 +146,14 @@ struct transcribe_whisper_run_ext {
 
     /* Seconds. Caps the first emitted timestamp; default 1.0. */
     float max_initial_timestamp;
+
+    /*
+     * Optional encoder audio context in post-convolution positions.
+     * 0 uses the model default (1500 positions / 30 seconds for stock
+     * Whisper). Positive values are clamped to the model maximum; each
+     * position covers 20 ms for stock Whisper frontends.
+     */
+    int32_t audio_ctx;
 };
 
 /* Fills ext.size/kind and the Whisper decoding recipe defaults. */

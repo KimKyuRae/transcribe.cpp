@@ -1211,6 +1211,24 @@ transcribe_status whisper_run(transcribe_session *          session,
 
     cc->perf.reset();
 
+    // Resolve the family extension before frontend setup because audio_ctx
+    // controls both PCM padding and the encoder graph width.
+    if (const transcribe_status st =
+            transcribe_ext_check(params != nullptr ? params->family : nullptr, TRANSCRIBE_EXT_KIND_WHISPER_RUN,
+                                 sizeof(struct transcribe_whisper_run_ext));
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
+    transcribe_whisper_run_ext default_wp;
+    transcribe_whisper_run_ext_init(&default_wp);
+    const transcribe_whisper_run_ext * wp = (params != nullptr && params->family != nullptr) ?
+                                                reinterpret_cast<const transcribe_whisper_run_ext *>(params->family) :
+                                                &default_wp;
+    if (wp->audio_ctx < 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run: audio_ctx must be non-negative");
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
     // ----- Mel frontend -----
     //
     //   1. TRANSCRIBE_MEL_FROM_REF=<dir> — validation hook (compiled in only
@@ -1225,8 +1243,13 @@ transcribe_status whisper_run(transcribe_session *          session,
     //        same — only short-form pads to 30s). The seek loop slices
     //        3000-frame windows and zero-pads the trailing short window.
     const int  n_mels                 = cm->hparams.enc_num_mel_bins;
-    const int  n_mel_frames_per_chunk = cm->hparams.fe_nb_max_frames > 0 ? cm->hparams.fe_nb_max_frames : 3000;
-    const int  n_samples_per_chunk    = cm->hparams.fe_n_samples > 0 ? cm->hparams.fe_n_samples : 480000;
+    const int  model_mel_frames       = cm->hparams.fe_nb_max_frames > 0 ? cm->hparams.fe_nb_max_frames : 3000;
+    const int  model_audio_ctx        = model_mel_frames / 2;
+    const int  effective_audio_ctx    = wp->audio_ctx > 0 ? std::min(wp->audio_ctx, model_audio_ctx) : model_audio_ctx;
+    const int  n_mel_frames_per_chunk = wp->audio_ctx > 0 ? effective_audio_ctx * 2 : model_mel_frames;
+    const int  n_samples_per_chunk    = wp->audio_ctx > 0 ?
+                                            n_mel_frames_per_chunk * cm->hparams.fe_hop_length :
+                                            (cm->hparams.fe_n_samples > 0 ? cm->hparams.fe_n_samples : 480000);
     // Short-form = fits a single 30s window; bypasses the dynamic-stride
     // machinery. HF's generate() takes a different code path for is_shortform,
     // so this is a numeric + behavioral parity gate (not just an optimization).
@@ -1432,32 +1455,16 @@ transcribe_status whisper_run(transcribe_session *          session,
         }
     };
 
-    // Run-scoped Whisper run-ext pointer + RNG.
-    //
-    // The whisper knobs live on a kind-tagged family extension reached via
-    // transcribe_run_params::family; NULL selects the shipping defaults from
-    // transcribe_whisper_run_ext_init(). `default_wp` must outlive the chunk
-    // loop because `wp` aliases it. transcribe_ext_check repeats the
-    // dispatcher's validation as defense in depth before casting. Pointer
-    // fields (initial_prompt, prompt_tokens) are copied into context state
-    // here, so the caller may free them right after the call.
+    // Run-scoped RNG. The run extension was resolved before frontend setup so
+    // audio_ctx could determine the mel and encoder window dimensions.
+    // Pointer fields (initial_prompt, prompt_tokens) are copied into context
+    // state below, so the caller may free them right after the call.
     //
     // RNG is run-scoped, not chunk-scoped: HF threads a single generator
     // through the whole seek loop, so reseeding per chunk would replay the
     // same prefix each window and destroy long-form determinism. seed == 0
     // draws OS entropy once, then the rng advances across chunks and tiers.
-    if (const transcribe_status st =
-            transcribe_ext_check(params != nullptr ? params->family : nullptr, TRANSCRIBE_EXT_KIND_WHISPER_RUN,
-                                 sizeof(struct transcribe_whisper_run_ext));
-        st != TRANSCRIBE_OK) {
-        return st;
-    }
-    transcribe_whisper_run_ext default_wp;
-    transcribe_whisper_run_ext_init(&default_wp);
-    const transcribe_whisper_run_ext * wp = (params != nullptr && params->family != nullptr) ?
-                                                reinterpret_cast<const transcribe_whisper_run_ext *>(params->family) :
-                                                &default_wp;
-    std::mt19937                       rng(wp->seed != 0 ? wp->seed : std::random_device{}());
+    std::mt19937 rng(wp->seed != 0 ? wp->seed : std::random_device{}());
 
     // Prompt + condition_on_prev_tokens setup. HF raises ValueError when
     // prompt_condition_type=="all-segments" without condition_on_prev_tokens;
@@ -2501,6 +2508,10 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
     const transcribe_whisper_run_ext * wp = (params != nullptr && params->family != nullptr) ?
                                                 reinterpret_cast<const transcribe_whisper_run_ext *>(params->family) :
                                                 &default_wp;
+    if (wp->audio_ctx < 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "whisper run batch: audio_ctx must be non-negative");
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
 
     // ---- Global gates: only what the batched graph genuinely can't do. ----
     // Segment timestamps, temperature>0 fallback, and initial_prompt are now
@@ -2519,17 +2530,21 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
     }
 
     transcribe::debug::init();
-    const auto &  hp                     = cm->hparams;
-    const int     d_model                = hp.dec_d_model;
-    const int     n_layer                = hp.dec_n_layers;
-    const int64_t vocab_size             = hp.dec_vocab_size;
-    const int     eos_id                 = cm->tok.eos_id() >= 0 ? cm->tok.eos_id() : 50257;
-    const int     timestamp_begin        = hp.no_timestamps_token_id + 1;
-    const int     no_speech_token_id     = hp.no_timestamps_token_id - 1;
-    const int     n_ctx_decoder          = hp.dec_max_target_positions;
-    const int     n_mels                 = hp.enc_num_mel_bins;
-    const int     n_mel_frames_per_chunk = hp.fe_nb_max_frames > 0 ? hp.fe_nb_max_frames : 3000;
-    const int     n_samples_per_chunk    = hp.fe_n_samples > 0 ? hp.fe_n_samples : 480000;
+    const auto &  hp                  = cm->hparams;
+    const int     d_model             = hp.dec_d_model;
+    const int     n_layer             = hp.dec_n_layers;
+    const int64_t vocab_size          = hp.dec_vocab_size;
+    const int     eos_id              = cm->tok.eos_id() >= 0 ? cm->tok.eos_id() : 50257;
+    const int     timestamp_begin     = hp.no_timestamps_token_id + 1;
+    const int     no_speech_token_id  = hp.no_timestamps_token_id - 1;
+    const int     n_ctx_decoder       = hp.dec_max_target_positions;
+    const int     n_mels              = hp.enc_num_mel_bins;
+    const int     model_mel_frames    = hp.fe_nb_max_frames > 0 ? hp.fe_nb_max_frames : 3000;
+    const int     model_audio_ctx     = model_mel_frames / 2;
+    const int     effective_audio_ctx = wp->audio_ctx > 0 ? std::min(wp->audio_ctx, model_audio_ctx) : model_audio_ctx;
+    const int     n_mel_frames_per_chunk = wp->audio_ctx > 0 ? effective_audio_ctx * 2 : model_mel_frames;
+    const int     n_samples_per_chunk    = wp->audio_ctx > 0 ? n_mel_frames_per_chunk * hp.fe_hop_length :
+                                                               (hp.fe_n_samples > 0 ? hp.fe_n_samples : 480000);
     const bool    is_multilingual        = cm->caps.supports_language_detect;
     constexpr int k_max_new              = 256;
     // Short-form: PCM padded to one 30s window, so the whole chunk is one

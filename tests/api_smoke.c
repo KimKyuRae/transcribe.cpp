@@ -223,6 +223,10 @@ static void test_init_macros(void) {
     CHECK(cp_macro.kv_type == TRANSCRIBE_KV_TYPE_AUTO);
     CHECK(cp_macro.n_ctx == 0); /* 0 = model max (session context cap) */
 
+    struct transcribe_whisper_run_ext wp_macro;
+    transcribe_whisper_run_ext_init(&wp_macro);
+    CHECK(wp_macro.audio_ctx == 0); /* 0 = model default encoder context */
+
     struct transcribe_run_params rp_macro;
     transcribe_run_params_init(&rp_macro);
     CHECK(rp_macro.struct_size == sizeof(struct transcribe_run_params));
